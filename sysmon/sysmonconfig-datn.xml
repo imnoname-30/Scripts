@@ -1,0 +1,227 @@
+<!--
+  =============================================================================
+  CẤU HÌNH SYSMON - ĐỒ ÁN TỐT NGHIỆP ICTU
+  =============================================================================
+  Dựa trên: SwiftOnSecurity/sysmon-config (baseline)
+  Tùy chỉnh cho: Phát hiện LOLBins (certutil.exe, mshta.exe, regsvr32.exe...)
+                  và theo dõi Process Creation, File Create, Network Connect
+  
+  Event IDs quan trọng cho đồ án:
+    - ID 1:  Process Create    → Phát hiện certutil.exe tải mã độc (T1105)
+    - ID 3:  Network Connect   → Phát hiện kết nối C2 / tải file từ ngoài
+    - ID 7:  Image Loaded      → DLL injection detection
+    - ID 11: File Create       → Phát hiện file được tạo bởi certutil
+    - ID 13: Registry Value Set → Persistence detection
+    - ID 15: File Create Stream Hash → Alternate Data Stream
+    - ID 22: DNS Query         → DNS-based C2 detection
+    - ID 25: Process Tampering → Process hollowing detection
+  
+  Áp dụng: sysmon64.exe -accepteula -i sysmonconfig-datn.xml
+  Cập nhật: sysmon64.exe -c sysmonconfig-datn.xml
+  =============================================================================
+-->
+<Sysmon schemaversion="4.90">
+
+  <!-- Hash toàn bộ file được tạo bởi tiến trình -->
+  <HashAlgorithms>md5,sha256,IMPHASH</HashAlgorithms>
+
+  <!-- Ghi lại thông tin DNS query -->
+  <DnsLookup>True</DnsLookup>
+
+  <!-- Kiểm tra CRL certificates -->
+  <CheckRevocation>False</CheckRevocation>
+
+  <EventFiltering>
+
+    <!-- ===================================================================
+         EVENT ID 1: PROCESS CREATE - CỐT LÕI CHO ĐỒ ÁN
+         Chiến lược: include các LOLBins nguy hiểm + exclude noise
+         =================================================================== -->
+    <RuleGroup name="DATN-ProcessCreate" groupRelation="or">
+      <ProcessCreate onmatch="include">
+        <!-- === LOLBins - Ưu tiên cao nhất cho đồ án === -->
+        <!-- certutil.exe - T1105 Ingress Tool Transfer (kịch bản chính) -->
+        <Image condition="image">certutil.exe</Image>
+        <!-- mshta.exe - T1218.005 -->
+        <Image condition="image">mshta.exe</Image>
+        <!-- regsvr32.exe - T1218.010 -->
+        <Image condition="image">regsvr32.exe</Image>
+        <!-- rundll32.exe - T1218.011 -->
+        <Image condition="image">rundll32.exe</Image>
+        <!-- msiexec.exe - T1218.007 -->
+        <Image condition="image">msiexec.exe</Image>
+        <!-- bitsadmin.exe - T1197 -->
+        <Image condition="image">bitsadmin.exe</Image>
+        <!-- wscript/cscript - T1059.005/007 -->
+        <Image condition="image">wscript.exe</Image>
+        <Image condition="image">cscript.exe</Image>
+        <!-- powershell - T1059.001 -->
+        <Image condition="image">powershell.exe</Image>
+        <Image condition="image">pwsh.exe</Image>
+        <!-- cmd.exe with suspicious parents -->
+        <Image condition="image">cmd.exe</Image>
+
+        <!-- === Các kỹ thuật tấn công phổ biến khác === -->
+        <!-- Credential Access -->
+        <Image condition="image">mimikatz.exe</Image>
+        <Image condition="image">procdump.exe</Image>
+        <!-- Lateral Movement -->
+        <Image condition="image">psexec.exe</Image>
+        <Image condition="image">psexec64.exe</Image>
+        <!-- Evasion - renaming system binaries -->
+        <CommandLine condition="contains">-urlcache</CommandLine>
+        <CommandLine condition="contains">-decode</CommandLine>
+        <CommandLine condition="contains">-encode</CommandLine>
+        <CommandLine condition="contains">downloadfile</CommandLine>
+        <CommandLine condition="contains">invoke-webrequest</CommandLine>
+        <CommandLine condition="contains">wget</CommandLine>
+        <CommandLine condition="contains">curl</CommandLine>
+        <CommandLine condition="contains">IEX</CommandLine>
+        <CommandLine condition="contains">Invoke-Expression</CommandLine>
+        <CommandLine condition="contains">-nop</CommandLine>
+        <CommandLine condition="contains">-enc</CommandLine>
+        <CommandLine condition="contains">-encodedcommand</CommandLine>
+        <CommandLine condition="contains">bypass</CommandLine>
+        <CommandLine condition="contains">hidden</CommandLine>
+        <CommandLine condition="contains">-w hidden</CommandLine>
+      </ProcessCreate>
+    </RuleGroup>
+
+    <!-- Thêm rule group để bắt TẤT CẢ process creation (dùng cho benchmark) -->
+    <!-- Bật khi cần đo MTTD chính xác, tắt nếu quá nhiều noise -->
+    <RuleGroup name="DATN-AllProcesses" groupRelation="or">
+      <ProcessCreate onmatch="exclude">
+        <!-- Loại bỏ noise cơ bản từ hệ thống Windows -->
+        <Image condition="is">C:\Windows\System32\backgroundTaskHost.exe</Image>
+        <Image condition="is">C:\Windows\System32\RuntimeBroker.exe</Image>
+        <Image condition="is">C:\Windows\System32\SearchProtocolHost.exe</Image>
+        <Image condition="is">C:\Windows\System32\SearchFilterHost.exe</Image>
+        <Image condition="is">C:\Windows\System32\audiodg.exe</Image>
+        <Image condition="is">C:\Windows\System32\conhost.exe</Image>
+        <Image condition="is">C:\Windows\System32\musNotification.exe</Image>
+        <Image condition="is">C:\Windows\System32\musNotificationUx.exe</Image>
+        <Image condition="is">C:\Windows\SystemApps\Microsoft.Windows.StartMenuExperienceHost_cw5n1h2txyewy\StartMenuExperienceHost.exe</Image>
+      </ProcessCreate>
+    </RuleGroup>
+
+    <!-- ===================================================================
+         EVENT ID 3: NETWORK CONNECT
+         Phát hiện certutil/powershell kết nối ra ngoài
+         =================================================================== -->
+    <RuleGroup name="DATN-NetworkConnect" groupRelation="or">
+      <NetworkConnect onmatch="include">
+        <!-- LOLBins connecting outbound -->
+        <Image condition="image">certutil.exe</Image>
+        <Image condition="image">powershell.exe</Image>
+        <Image condition="image">pwsh.exe</Image>
+        <Image condition="image">mshta.exe</Image>
+        <Image condition="image">regsvr32.exe</Image>
+        <Image condition="image">rundll32.exe</Image>
+        <Image condition="image">bitsadmin.exe</Image>
+        <Image condition="image">wscript.exe</Image>
+        <Image condition="image">cscript.exe</Image>
+        <Image condition="image">cmd.exe</Image>
+        <!-- Suspicious ports -->
+        <DestinationPort condition="is">4444</DestinationPort>
+        <DestinationPort condition="is">5555</DestinationPort>
+        <DestinationPort condition="is">6666</DestinationPort>
+        <DestinationPort condition="is">8888</DestinationPort>
+        <DestinationPort condition="is">9999</DestinationPort>
+      </NetworkConnect>
+    </RuleGroup>
+
+    <!-- ===================================================================
+         EVENT ID 7: IMAGE LOADED (DLL)
+         Giới hạn để tránh noise quá nhiều
+         =================================================================== -->
+    <RuleGroup name="DATN-ImageLoad" groupRelation="or">
+      <ImageLoad onmatch="include">
+        <!-- DLL loaded from suspicious locations -->
+        <ImageLoaded condition="contains">\Temp\</ImageLoaded>
+        <ImageLoaded condition="contains">\AppData\</ImageLoaded>
+        <ImageLoaded condition="contains">\Downloads\</ImageLoaded>
+        <ImageLoaded condition="contains">\Desktop\</ImageLoaded>
+      </ImageLoad>
+    </RuleGroup>
+
+    <!-- ===================================================================
+         EVENT ID 11: FILE CREATE
+         Phát hiện file tạo bởi LOLBins hoặc tại vị trí đáng ngờ
+         =================================================================== -->
+    <RuleGroup name="DATN-FileCreate" groupRelation="or">
+      <FileCreate onmatch="include">
+        <!-- Files created by LOLBins -->
+        <Image condition="image">certutil.exe</Image>
+        <Image condition="image">powershell.exe</Image>
+        <Image condition="image">bitsadmin.exe</Image>
+        <Image condition="image">mshta.exe</Image>
+        <!-- Executable files in Temp/Downloads -->
+        <TargetFilename condition="contains">\Temp\</TargetFilename>
+        <TargetFilename condition="contains">\Downloads\</TargetFilename>
+        <!-- Suspicious file extensions -->
+        <TargetFilename condition="end with">.exe</TargetFilename>
+        <TargetFilename condition="end with">.dll</TargetFilename>
+        <TargetFilename condition="end with">.bat</TargetFilename>
+        <TargetFilename condition="end with">.cmd</TargetFilename>
+        <TargetFilename condition="end with">.ps1</TargetFilename>
+        <TargetFilename condition="end with">.vbs</TargetFilename>
+        <TargetFilename condition="end with">.hta</TargetFilename>
+        <TargetFilename condition="end with">.scr</TargetFilename>
+      </FileCreate>
+    </RuleGroup>
+
+    <!-- ===================================================================
+         EVENT ID 13: REGISTRY VALUE SET
+         Phát hiện persistence qua Registry
+         =================================================================== -->
+    <RuleGroup name="DATN-RegistryEvent" groupRelation="or">
+      <RegistryEvent onmatch="include">
+        <TargetObject condition="contains">CurrentVersion\Run</TargetObject>
+        <TargetObject condition="contains">CurrentVersion\RunOnce</TargetObject>
+        <TargetObject condition="contains">Winlogon\Shell</TargetObject>
+        <TargetObject condition="contains">Winlogon\Userinit</TargetObject>
+        <TargetObject condition="contains">\Services\</TargetObject>
+      </RegistryEvent>
+    </RuleGroup>
+
+    <!-- ===================================================================
+         EVENT ID 15: FILE CREATE STREAM HASH (Alternate Data Streams)
+         =================================================================== -->
+    <RuleGroup name="DATN-FileCreateStreamHash" groupRelation="or">
+      <FileCreateStreamHash onmatch="include">
+        <TargetFilename condition="end with">.exe</TargetFilename>
+        <TargetFilename condition="end with">.dll</TargetFilename>
+        <TargetFilename condition="end with">.bat</TargetFilename>
+        <TargetFilename condition="end with">.ps1</TargetFilename>
+        <TargetFilename condition="end with">.hta</TargetFilename>
+        <TargetFilename condition="contains">\Temp\</TargetFilename>
+        <TargetFilename condition="contains">\Downloads\</TargetFilename>
+      </FileCreateStreamHash>
+    </RuleGroup>
+
+    <!-- ===================================================================
+         EVENT ID 22: DNS QUERY
+         Phát hiện DNS queries từ LOLBins (C2 over DNS)
+         =================================================================== -->
+    <RuleGroup name="DATN-DnsQuery" groupRelation="or">
+      <DnsQuery onmatch="include">
+        <Image condition="image">certutil.exe</Image>
+        <Image condition="image">powershell.exe</Image>
+        <Image condition="image">mshta.exe</Image>
+        <Image condition="image">rundll32.exe</Image>
+      </DnsQuery>
+    </RuleGroup>
+
+    <!-- ===================================================================
+         EVENT ID 25: PROCESS TAMPERING
+         Phát hiện process hollowing, herpadering
+         =================================================================== -->
+    <RuleGroup name="DATN-ProcessTampering" groupRelation="or">
+      <ProcessTampering onmatch="include">
+        <!-- Bắt tất cả process tampering events -->
+        <Image condition="excludes">self-defense-exclusion-placeholder</Image>
+      </ProcessTampering>
+    </RuleGroup>
+
+  </EventFiltering>
+</Sysmon>
